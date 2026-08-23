@@ -16,12 +16,12 @@ JSMODULES = [
     {
         "name": "Wiser Schedule Card",
         "filename": "wiser-schedule-card.js",
-        "version": "1.5.6",
+        "version": "1.5.8",
     },
     {
         "name": "Wiser Zigbee Card",
         "filename": "wiser-zigbee-card.js",
-        "version": "2.1.2",
+        "version": "2.1.3",
     },
 ]
 

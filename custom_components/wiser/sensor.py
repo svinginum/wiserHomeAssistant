@@ -63,7 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
             # Handle multi-contact devices
             for dev in flatten_device_list([device]):
                 wiser_sensors.append(
-                    WiserDeviceSignalSensor(data, dev.id, dev.product_type)
+                    WiserDeviceSignalSensor(data, dev.id, dev.product_type, device=dev)
                 )
                 if hasattr(dev, "battery"):
                     wiser_sensors.append(
@@ -452,16 +452,28 @@ class WiserBatterySensor(WiserSensor):
 class WiserDeviceSignalSensor(WiserSensor):
     """Definition of Wiser Device Sensor."""
 
-    def __init__(self, data, device_id=0, sensor_type="") -> None:
+    def __init__(self, data, device_id=0, sensor_type="", device=None) -> None:
         """Initialise the device sensor."""
         super().__init__(data, device_id, sensor_type)
+        self._endpoint = None
         if self._device_id == 0:
             self._device = self._data.wiserhub.system
         else:
-            self._device = get_single_device(self._data.wiserhub.devices.get_by_id(self._device_id))
+            if device is not None:
+                self._device = device
+                self._endpoint = getattr(device, 'endpoint', None)
+            else:
+                self._device = get_single_device(self._data.wiserhub.devices.get_by_id(self._device_id))
+                if self._device:
+                    self._endpoint = getattr(self._device, 'endpoint', None)
         
         if self._device:
             self._state = self._device.signal.displayed_signal_strength
+
+    @property
+    def unique_id(self):
+        """Return uniqueid."""
+        return get_unique_id(self._data, "sensor", self._sensor_type, self._device_id, endpoint=self._endpoint)
 
     @callback
     def _handle_coordinator_update(self) -> None:

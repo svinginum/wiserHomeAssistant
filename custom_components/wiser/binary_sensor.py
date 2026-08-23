@@ -68,10 +68,10 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
         try:
             binary_sensors.extend(
                 [
-                    WiserStateIsDimmable(data, device.id, "Is Dimmable"),
-                    WiserStateIsDimmable(data, device.id, "Is LED Indicator Supported"),
-                    WiserStateIsDimmable(data, device.id, "Is Output Mode Supported"),
-                    WiserStateIsDimmable(data, device.id, "Is Power On Behaviour Supported"),
+                    WiserStateIsDimmable(data, device.id, "Is Dimmable", device=device),
+                    WiserStateIsDimmable(data, device.id, "Is LED Indicator Supported", device=device),
+                    WiserStateIsDimmable(data, device.id, "Is Output Mode Supported", device=device),
+                    WiserStateIsDimmable(data, device.id, "Is Power On Behaviour Supported", device=device),
                 ]
             )
         except Exception as e:
@@ -98,12 +98,15 @@ class BaseBinarySensor(CoordinatorEntity, BinarySensorEntity):
     """Base binary sensor class."""
 
     def __init__(
-        self, coordinator, device_id=0, sensor_type="", device_data_key: str = ""
+        self, coordinator, device_id=0, sensor_type="", device_data_key: str = "", device=None
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
         self._data = coordinator
-        self._device = get_single_device(self._data.wiserhub.devices.get_by_id(device_id))
+        if device is not None:
+            self._device = device
+        else:
+            self._device = get_single_device(self._data.wiserhub.devices.get_by_id(device_id))
         self._device_id = device_id
         self._device_name = None
         self._sensor_type = sensor_type
@@ -131,7 +134,21 @@ class BaseBinarySensor(CoordinatorEntity, BinarySensorEntity):
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         _LOGGER.debug(f"{self.name} device update requested")
-        self._device = get_single_device(self._data.wiserhub.devices.get_by_id(self._device_id))
+        device_result = self._data.wiserhub.devices.get_by_id(self._device_id)
+        if isinstance(device_result, list):
+            # Find device with matching endpoint
+            target_endpoint = getattr(self._device, 'endpoint', None)
+            if target_endpoint:
+                for dev in device_result:
+                    if getattr(dev, 'endpoint', None) == target_endpoint:
+                        self._device = dev
+                        break
+                else:
+                    self._device = device_result[0] if device_result else None
+            else:
+                self._device = device_result[0] if device_result else None
+        else:
+            self._device = device_result
         
         if self._device is None:
             return
@@ -162,7 +179,8 @@ class BaseBinarySensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def unique_id(self):
         """Return uniqueid."""
-        return get_unique_id(self._data, "binary_sensor", self._sensor_type, self._device_id)
+        endpoint = getattr(self._device, 'endpoint', None) if self._device else None
+        return get_unique_id(self._data, "binary_sensor", self._sensor_type, self._device_id, endpoint=endpoint)
 
     @property
     def device_info(self):

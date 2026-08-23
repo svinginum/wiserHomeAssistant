@@ -138,14 +138,17 @@ def get_identifier(data, device_id, device_type="device"):
     )
 
 
-def get_unique_id(data, component_type, component_id, device_id=0):
-    device = get_single_device(data.wiserhub.devices.get_by_id(device_id)) if device_id else None
-    
-    # Include endpoint for multi-contact devices
-    if device and hasattr(device, 'endpoint') and device.endpoint:
-        endpoint_suffix = f"-ep{device.endpoint}"
+def get_unique_id(data, component_type, component_id, device_id=0, endpoint=None):
+    if endpoint is None:
+        device = get_single_device(data.wiserhub.devices.get_by_id(device_id)) if device_id else None
+        
+        # Include endpoint for multi-contact devices
+        if device and hasattr(device, 'endpoint') and device.endpoint:
+            endpoint_suffix = f"-ep{device.endpoint}"
+        else:
+            endpoint_suffix = ""
     else:
-        endpoint_suffix = ""
+        endpoint_suffix = f"-ep{endpoint}" if endpoint else ""
     
     return f"{data.wiserhub.system.name}-{component_type}-{component_id}-{device_id}{endpoint_suffix}"
 

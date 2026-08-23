@@ -38,14 +38,14 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
         for light in flatten_device_list(data.wiserhub.devices.lights.all):
             try:
                 _LOGGER.debug(f"Processing light select: ID={light.id}, Name={light.name}")
-                wiser_selects.extend([WiserLightModeSelect(data, light.id)])
+                wiser_selects.extend([WiserLightModeSelect(data, light.id, device=light)])
                 if light.is_led_indicator_supported:
-                    wiser_selects.extend([WiserLightLedIndicatorSelect(data, light.id)])
+                    wiser_selects.extend([WiserLightLedIndicatorSelect(data, light.id, device=light)])
 
                 if light.is_dimmable:
                     if light.is_power_on_behaviour_supported:
                         wiser_selects.extend(
-                            [WiserLightPowerOnBehaviourSelect(data, light.id)]
+                            [WiserLightPowerOnBehaviourSelect(data, light.id, device=light)]
                         )
             except Exception as e:
                 _LOGGER.error(f"Error setting up light select for {light.id if hasattr(light, 'id') else 'unknown'}: {e}")
@@ -112,8 +112,9 @@ class WiserSelectEntity(CoordinatorEntity, SelectEntity):
     @property
     def unique_id(self):
         """Return unique ID of device"""
+        endpoint = getattr(self._device, 'endpoint', None) if self._device else None
         return get_unique_id(
-            self._data, self._device.product_type, "mode-select", self._device_id
+            self._data, self._device.product_type, "mode-select", self._device_id, endpoint=endpoint
         )
 
     @property
@@ -233,14 +234,18 @@ class WiserPowerTagCModeSelect(WiserSelectEntity, WiserScheduleEntity):
 
 
 class WiserLightModeSelect(WiserSelectEntity, WiserScheduleEntity):
-    def __init__(self, data, light_id) -> None:
+    def __init__(self, data, light_id, device=None) -> None:
         """Initialize the sensor."""
         self._device_id = light_id
         super().__init__(data)
-        self._device = get_single_device(self._data.wiserhub.devices.lights.get_by_id(self._device_id))
+        if device is not None:
+            self._device = device
+        else:
+            self._device = get_single_device(self._data.wiserhub.devices.lights.get_by_id(self._device_id))
         if self._device is None:
             _LOGGER.error(f"No light device found for ID {self._device_id}")
             return
+        self._endpoint = getattr(self._device, 'endpoint', None)
         self._options = self._device.available_modes
         self._schedule = self._device.schedule
 
@@ -248,7 +253,14 @@ class WiserLightModeSelect(WiserSelectEntity, WiserScheduleEntity):
     def _handle_coordinator_update(self) -> None:
         """Fetch new state data for the sensor."""
         super()._handle_coordinator_update()
-        self._device = get_single_device(self._data.wiserhub.devices.lights.get_by_id(self._device_id))
+        device_result = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
+        if isinstance(device_result, list) and self._endpoint:
+            for dev in device_result:
+                if getattr(dev, 'endpoint', None) == self._endpoint:
+                    self._device = dev
+                    break
+        else:
+            self._device = get_single_device(device_result)
         if self._device:
             self._schedule = self._device.schedule
         self.async_write_ha_state()
@@ -273,29 +285,43 @@ class WiserShutterModeSelect(WiserSelectEntity, WiserScheduleEntity):
 
 
 class WiserLightPowerOnBehaviourSelect(WiserSelectEntity):
-    def __init__(self, data, light_id) -> None:
+    def __init__(self, data, light_id, device=None) -> None:
         """Initialize the sensor."""
         self._device_id = light_id
         super().__init__(data)
-        self._device = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
+        if device is not None:
+            self._device = device
+        else:
+            self._device = get_single_device(self._data.wiserhub.devices.lights.get_by_id(self._device_id))
+        self._endpoint = getattr(self._device, 'endpoint', None) if self._device else None
         self._options = self._device.available_power_on_behaviour
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Fetch new state data for the sensor."""
         super()._handle_coordinator_update()
-        self._device = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
-        self._options = self._device.available_power_on_behaviour
+        device_result = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
+        if isinstance(device_result, list) and self._endpoint:
+            for dev in device_result:
+                if getattr(dev, 'endpoint', None) == self._endpoint:
+                    self._device = dev
+                    break
+        else:
+            self._device = get_single_device(device_result)
+        if self._device:
+            self._options = self._device.available_power_on_behaviour
         self.async_write_ha_state()
 
     @property
     def unique_id(self):
         """Return unique ID of device."""
+        endpoint = getattr(self._device, 'endpoint', None) if self._device else None
         return get_unique_id(
             self._data,
             self._device.product_type,
             "power_on_behaviour_select",
             self._device_id,
+            endpoint=endpoint,
         )
 
     @property
@@ -320,29 +346,43 @@ class WiserLightPowerOnBehaviourSelect(WiserSelectEntity):
 
 
 class WiserLightLedIndicatorSelect(WiserSelectEntity):
-    def __init__(self, data, light_id) -> None:
+    def __init__(self, data, light_id, device=None) -> None:
         """Initialize the sensor."""
         self._device_id = light_id
         super().__init__(data)
-        self._device = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
+        if device is not None:
+            self._device = device
+        else:
+            self._device = get_single_device(self._data.wiserhub.devices.lights.get_by_id(self._device_id))
+        self._endpoint = getattr(self._device, 'endpoint', None) if self._device else None
         self._options = self._device.available_led_indicator
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Fetch new state data for the sensor."""
         super()._handle_coordinator_update()
-        self._device = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
-        self._options = self._device.available_led_indicator
+        device_result = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
+        if isinstance(device_result, list) and self._endpoint:
+            for dev in device_result:
+                if getattr(dev, 'endpoint', None) == self._endpoint:
+                    self._device = dev
+                    break
+        else:
+            self._device = get_single_device(device_result)
+        if self._device:
+            self._options = self._device.available_led_indicator
         self.async_write_ha_state()
 
     @property
     def unique_id(self):
         """Return unique ID of device."""
+        endpoint = getattr(self._device, 'endpoint', None) if self._device else None
         return get_unique_id(
             self._data,
             self._device.product_type,
             "led-indicator",
             self._device_id,
+            endpoint=endpoint,
         )
 
     @property

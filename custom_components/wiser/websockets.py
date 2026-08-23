@@ -500,6 +500,8 @@ async def async_register_websockets(hass, data):
         if d:
             nodes = []
             edges = []
+            seen_node_ids = set()
+            seen_edge_ids = set()
 
             # Add controller
             nodes.append(
@@ -509,8 +511,13 @@ async def async_register_websockets(hass, data):
                     "group": "Controller",
                 }
             )
+            seen_node_ids.add(0)
 
             for device in d.wiserhub.devices.all:
+                # Skip devices with duplicate node_ids (multi-endpoint devices)
+                if device.node_id in seen_node_ids:
+                    continue
+                seen_node_ids.add(device.node_id)
                 room = d.wiserhub.rooms.get_by_device_id(device.id)
                 nodes.append(
                     {
@@ -525,16 +532,19 @@ async def async_register_websockets(hass, data):
                 else:
                     lqi = f"{device.signal.displayed_signal_strength} ({device.signal.controller_signal_strength}%)"
 
-                edge = {
-                    "id": f"{device.node_id}-{device.parent_node_id}",
-                    "from": device.node_id,
-                    "to": device.parent_node_id,
-                    "label": lqi,
-                }
-                if lqi == "NoSignal":
-                    edge["color"] = "#db4437"
+                edge_id = f"{device.node_id}-{device.parent_node_id}"
+                if edge_id not in seen_edge_ids:
+                    seen_edge_ids.add(edge_id)
+                    edge = {
+                        "id": edge_id,
+                        "from": device.node_id,
+                        "to": device.parent_node_id,
+                        "label": lqi,
+                    }
+                    if lqi == "NoSignal":
+                        edge["color"] = "#db4437"
 
-                edges.append(edge)
+                    edges.append(edge)
 
             connection.send_result(msg["id"], {"nodes": nodes, "edges": edges})
         else:

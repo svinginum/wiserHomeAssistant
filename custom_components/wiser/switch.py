@@ -146,7 +146,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
             ]:
                 wiser_switches.append(
                     WiserDeviceSwitch(
-                        data, switch["name"], switch["key"], switch["icon"], device.id
+                        data, switch["name"], switch["key"], switch["icon"], device.id, device=device
                     )
                 )
 
@@ -154,7 +154,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
     for light in flatten_device_list(data.wiserhub.devices.lights.all):
         try:
             wiser_switches.extend(
-                [WiserLightAwayActionSwitch(data, light.id, f"Wiser {light.name}")]
+                [WiserLightAwayActionSwitch(data, light.id, f"Wiser {light.name}", device=light)]
             )
         except Exception as e:
             _LOGGER.error(f"Error setting up light switch for {light.id}: {e}")
@@ -274,7 +274,7 @@ class WiserSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def unique_id(self):
-        return get_unique_id(self._data, self._type, "switch", 0)  # Changed from self._device_id
+        return get_unique_id(self._data, self._type, f"switch-{self._key}", 0)
 
     @property
     def is_on(self):
@@ -417,18 +417,29 @@ class WiserRoomSwitch(WiserSwitch):
 class WiserDeviceSwitch(WiserSwitch):
     """Switch to set the status of a TRV/Roomstat switch"""
 
-    def __init__(self, data, name, key, icon, device_id) -> None:
+    def __init__(self, data, name, key, icon, device_id, device=None) -> None:
         """Initialize the sensor."""
         self._device_id = device_id
         super().__init__(data, name, key, "device-switch", icon)
-        self._device = self._data.wiserhub.devices.get_by_id(self._device_id)
+        if device is not None:
+            self._device = device
+        else:
+            self._device = get_single_device(self._data.wiserhub.devices.get_by_id(self._device_id))
+        self._endpoint = getattr(self._device, 'endpoint', None) if self._device else None
         self._is_on = getattr(self._device, self._key)
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Async Update to HA."""
         super()._handle_coordinator_update()
-        self._device = self._data.wiserhub.devices.get_by_id(self._device_id)
+        device_result = self._data.wiserhub.devices.get_by_id(self._device_id)
+        if isinstance(device_result, list) and self._endpoint:
+            for dev in device_result:
+                if getattr(dev, 'endpoint', None) == self._endpoint:
+                    self._device = dev
+                    break
+        else:
+            self._device = get_single_device(device_result)
         self._is_on = getattr(self._device, self._key)
         self.async_write_ha_state()
 
@@ -457,7 +468,7 @@ class WiserDeviceSwitch(WiserSwitch):
     def unique_id(self):
         """Return unique Id."""
         return get_unique_id(
-            self._data, self._device.product_type, self._name, self._device_id
+            self._data, self._device.product_type, self._name, self._device_id, endpoint=self._endpoint
         )
 
     @property
@@ -633,12 +644,16 @@ class WiserSmartPlugAwayActionSwitch(WiserSwitch):
 class WiserLightAwayActionSwitch(WiserSwitch):
     """Plug SwitchEntity Class."""
 
-    def __init__(self, data, LightId, name) -> None:
+    def __init__(self, data, LightId, name, device=None) -> None:
         """Initialize the sensor."""
         self._name = name
         self._light_id = LightId
         super().__init__(data, name, "", "light", "mdi:lightbulb-off-outline")
-        self._light = get_single_device(self._data.wiserhub.devices.get_by_id(self._light_id))
+        if device is not None:
+            self._light = device
+        else:
+            self._light = get_single_device(self._data.wiserhub.devices.get_by_id(self._light_id))
+        self._endpoint = getattr(self._light, 'endpoint', None) if self._light else None
         if self._light:
             self._is_on = True if self._light.away_mode_action == "Off" else False
 
@@ -660,7 +675,7 @@ class WiserLightAwayActionSwitch(WiserSwitch):
     def unique_id(self):
         """Return unique Id."""
         return get_unique_id(
-            self._data, self._light.product_type, "away_action", self._light_id  # Changed from self.name
+            self._data, self._light.product_type, "away_action", self._light_id, endpoint=self._endpoint
         )
 
     @property
