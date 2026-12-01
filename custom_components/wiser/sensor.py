@@ -25,6 +25,8 @@ from homeassistant.const import (
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
     UnitOfPower,
     UnitOfEnergy,
 )
@@ -58,6 +60,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
 
     # Add hub wifi signal sensor
     wiser_sensors.append(WiserDeviceSignalSensor(data, 0, "Controller"))
+    # Numeric hub Wi-Fi RSSI (diagnostic, disabled by default)
+    wiser_sensors.append(WiserDeviceReceptionSensor(data, 0, "wifi_signal_strength"))
+    reception_device_ids = set()
     if data.wiserhub.devices:
         for device in data.wiserhub.devices.all:
             # Handle multi-contact devices
@@ -65,6 +70,17 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                 wiser_sensors.append(
                     WiserDeviceSignalSensor(data, dev.id, dev.product_type, device=dev)
                 )
+                # Numeric Zigbee RSSI / LQI (diagnostic, disabled by default).
+                # These are per physical device, so add once even when a device
+                # exposes several channels/endpoints.
+                if dev.id not in reception_device_ids:
+                    reception_device_ids.add(dev.id)
+                    wiser_sensors.extend(
+                        WiserDeviceReceptionSensor(
+                            data, dev.id, reception_type, device=dev
+                        )
+                        for reception_type in ("signal_strength", "link_quality")
+                    )
                 if hasattr(dev, "battery"):
                     wiser_sensors.append(
                         WiserBatterySensor(data, dev.id, sensor_type="Battery")
@@ -696,6 +712,103 @@ class WiserDeviceSignalSensor(WiserSensor):
             )
 
         return attrs
+
+
+class WiserDeviceReceptionSensor(WiserDeviceSignalSensor):
+    """Numeric Zigbee/Wi-Fi reception measurement (RSSI in dBm or LQI).
+
+    Plottable companion to the text Signal sensor, suitable for long-term
+    statistics. Diagnostic and disabled by default.
+    Sensor types: "signal_strength", "link_quality" (devices) and
+    "wifi_signal_strength" (hub, device_id 0).
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    _NAMES = {
+        "signal_strength": "Signal strength",
+        "link_quality": "Link quality",
+        "wifi_signal_strength": "Wi-Fi signal strength",
+    }
+
+    def __init__(self, data, device_id=0, sensor_type="", device=None) -> None:
+        """Initialise the reception sensor."""
+        super().__init__(data, device_id, sensor_type, device=device)
+        if sensor_type in ("signal_strength", "wifi_signal_strength"):
+            self._attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
+            self._attr_native_unit_of_measurement = SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+        self._state = self._read_reception_value()
+
+    def _read_reception_value(self) -> int | None:
+        """Return the reception value reported by the hub.
+
+        The API reports 0 when the hub has no reception data. A Zigbee/Wi-Fi
+        RSSI of exactly 0 dBm is not plausible, so treat it as unknown rather
+        than recording it in long-term statistics.
+        """
+        signal = getattr(self._device, "signal", None)
+        if signal is None:
+            return None
+        rssi = signal.controller_reception_rssi
+        if not rssi:
+            return None
+        if self._sensor_type == "link_quality":
+            return signal.controller_reception_lqi
+        return rssi
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Refresh the reception value."""
+        super()._handle_coordinator_update()
+        self._state = self._read_reception_value()
+        self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Return False once the hub no longer reports the device."""
+        return super().available and self._device is not None
+
+    @property
+    def name(self):
+        """Return the name of the sensor."""
+        label = self._NAMES.get(self._sensor_type, self._sensor_type)
+        if self._device_id == 0:
+            return f"{get_device_name(self._data, 0, 'HeatHub')} {label}"
+        device_name = (
+            self._device.name
+            if self._device and hasattr(self._device, "name")
+            else get_device_name(self._data, self._device_id)
+        )
+        return f"{device_name} {label}"
+
+    @property
+    def native_unit_of_measurement(self):
+        """Return the unit (dBm for RSSI, none for LQI)."""
+        return getattr(self, "_attr_native_unit_of_measurement", None)
+
+    @property
+    def device_class(self):
+        """Return the device class."""
+        return getattr(self, "_attr_device_class", None)
+
+    @property
+    def state_class(self):
+        """Return the state class."""
+        return SensorStateClass.MEASUREMENT
+
+    @property
+    def icon(self):
+        """Use the default signal icon for RSSI; a custom one for LQI."""
+        if self._sensor_type == "link_quality":
+            return "mdi:signal"
+        return None
+
+    @property
+    def extra_state_attributes(self):
+        """No extra attributes; the text Signal sensor carries them."""
+        return None
 
 
 class WiserSystemHotWaterPreset(WiserSensor):
