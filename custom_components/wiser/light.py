@@ -56,6 +56,15 @@ class WiserLight(CoordinatorEntity, LightEntity, WiserScheduleEntity):
             return
             
         self._schedule = self._device.schedule
+        # Optimistic state: a just-sent command is shown in the UI at once and
+        # held only until a refresh returns matching hub data. None means no
+        # command is pending.
+        self._optimistic_is_on = None
+        self._optimistic_percentage = None
+        # Bumped on every command so a delayed confirmation of an older command
+        # cannot clear the optimistic state of a newer one.
+        self._optimistic_gen = 0
+        self._confirmation_task = None
         _LOGGER.debug(f"{self._data.wiserhub.system.name} {self.name} initialise")
 
     async def async_force_update(self, delay: int = 0):
@@ -64,6 +73,50 @@ class WiserLight(CoordinatorEntity, LightEntity, WiserScheduleEntity):
         if delay:
             await asyncio.sleep(delay)
         await self._data.async_refresh()
+
+    @hub_error_handler
+    async def _async_confirm_command(self, gen: int) -> None:
+        """Refresh the hub after it has had time to apply a light command."""
+        try:
+            # The hub can acknowledge the REST command before the Zigbee result
+            # is visible in hub data, so allow one stale read before giving up.
+            for _attempt in range(2):
+                if gen != self._optimistic_gen:
+                    return
+                await self.async_force_update(2)
+                if gen != self._optimistic_gen or (
+                    self._optimistic_is_on is None
+                    and self._optimistic_percentage is None
+                ):
+                    return
+        finally:
+            if gen == self._optimistic_gen:
+                self._clear_optimistic_state()
+
+    @callback
+    def _schedule_command_confirmation(self, gen: int) -> None:
+        """Confirm a command without delaying the Home Assistant service call."""
+        if self._confirmation_task is not None:
+            self._confirmation_task.cancel()
+        self._confirmation_task = self.hass.async_create_task(
+            self._async_confirm_command(gen),
+            f"Wiser light command confirmation: {self.entity_id}",
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel delayed confirmation when Home Assistant removes the entity."""
+        self._optimistic_gen += 1
+        if self._confirmation_task is not None:
+            self._confirmation_task.cancel()
+            self._confirmation_task = None
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _clear_optimistic_state(self) -> None:
+        """Drop the optimistic override so the real hub state is shown again."""
+        self._optimistic_is_on = None
+        self._optimistic_percentage = None
+        self.async_write_ha_state()
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -85,6 +138,19 @@ class WiserLight(CoordinatorEntity, LightEntity, WiserScheduleEntity):
         
         if self._device:
             self._schedule = self._device.schedule
+            # Clearing only on a match means a slow hub cannot flip the UI back
+            # to the pre-command value before the command has been applied.
+            if (
+                self._optimistic_is_on is not None
+                and self._device.is_on == self._optimistic_is_on
+            ):
+                self._optimistic_is_on = None
+            if (
+                self._optimistic_percentage is not None
+                and getattr(self._device, "current_percentage", None)
+                == self._optimistic_percentage
+            ):
+                self._optimistic_percentage = None
         self.async_write_ha_state()
 
     @property
@@ -100,6 +166,8 @@ class WiserLight(CoordinatorEntity, LightEntity, WiserScheduleEntity):
     @property
     def is_on(self):
         """Return the boolean response if the node is on."""
+        if self._optimistic_is_on is not None:
+            return self._optimistic_is_on
         return self._device.is_on
 
     @property
@@ -207,24 +275,48 @@ class WiserLight(CoordinatorEntity, LightEntity, WiserScheduleEntity):
     @hub_error_handler
     async def async_turn_on(self, **kwargs):
         """Turn light on."""
+        self._optimistic_gen += 1
+        gen = self._optimistic_gen
+        self._optimistic_is_on = True
+        percentage = None
         if ATTR_BRIGHTNESS in kwargs:
-            brightness = int(kwargs[ATTR_BRIGHTNESS])
-            _LOGGER.debug(
-                f"Setting brightness of {self.name} to {round((brightness / 255) * 100)}%"
-            )
-            await self._device.set_current_percentage(round((brightness / 255) * 100))
-        else:
-            _LOGGER.debug(f"Turning on {self.name}")
-            await self._device.turn_on()
-        await self.async_force_update(2)
+            percentage = round((int(kwargs[ATTR_BRIGHTNESS]) / 255) * 100)
+            self._optimistic_percentage = percentage
+        self.async_write_ha_state()
+
+        try:
+            if percentage is not None:
+                _LOGGER.debug(f"Setting brightness of {self.name} to {percentage}%")
+                await self._device.set_current_percentage(percentage)
+            else:
+                _LOGGER.debug(f"Turning on {self.name}")
+                await self._device.turn_on()
+        except Exception:
+            if gen == self._optimistic_gen:
+                self._clear_optimistic_state()
+            raise
+
+        self._schedule_command_confirmation(gen)
         return True
 
     @hub_error_handler
     async def async_turn_off(self, **kwargs):
         """Turn light off."""
-        _LOGGER.debug(f"Turning off {self.name}")
-        await self._device.turn_off()
-        await self.async_force_update(2)
+        self._optimistic_gen += 1
+        gen = self._optimistic_gen
+        self._optimistic_is_on = False
+        self._optimistic_percentage = None
+        self.async_write_ha_state()
+
+        try:
+            _LOGGER.debug(f"Turning off {self.name}")
+            await self._device.turn_off()
+        except Exception:
+            if gen == self._optimistic_gen:
+                self._clear_optimistic_state()
+            raise
+
+        self._schedule_command_confirmation(gen)
         return True
 
 
@@ -244,7 +336,12 @@ class WiserDimmableLight(WiserLight):
     @property
     def brightness(self):
         """Return the brightness of this light between 0..100."""
-        return round((self._device.current_percentage / 100) * 255)
+        percentage = (
+            self._optimistic_percentage
+            if self._optimistic_percentage is not None
+            else self._device.current_percentage
+        )
+        return round((percentage / 100) * 255)
 
     @property
     def extra_state_attributes(self):

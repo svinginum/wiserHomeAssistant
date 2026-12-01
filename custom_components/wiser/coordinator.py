@@ -24,7 +24,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
     CONF_AUTOMATIONS_HW_AUTO_MODE,
@@ -221,13 +221,15 @@ class WiserUpdateCoordinator(DataUpdateCoordinator):
                 f"{DOMAIN}-{self.config_entry.data.get(CONF_NAME)}",
                 ex,
             )
+            raise UpdateFailed(str(ex)) from ex
         except asyncio.CancelledError:
-            _LOGGER.warning("Asyncio task cancelled during hub update!")
+            raise
         except Exception as ex:  # pylint: disable=broad-except  # noqa: BLE001
             _LOGGER.error(
                 "Unknown error fetching wiser (%s) data. %s.  Please report this error to the integration owner",
                 f"{DOMAIN}-{self.config_entry.data.get(CONF_NAME)}",
                 ex,
             )
+            raise UpdateFailed(str(ex)) from ex
         else:
             return True
