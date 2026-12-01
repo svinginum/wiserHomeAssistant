@@ -50,6 +50,27 @@ from .helpers import get_device_name, get_unique_id, get_identifier, flatten_dev
 _LOGGER = logging.getLogger(__name__)
 
 
+def _battery_data_is_reported(device) -> bool:
+    """Return whether the hub supplied usable battery data for a device."""
+    battery = getattr(device, "battery", None)
+    if battery is None:
+        return False
+    return (
+        getattr(battery, "voltage", None) is not None
+        or getattr(battery, "level", TEXT_UNKNOWN)
+        not in (None, "", TEXT_UNKNOWN)
+    )
+
+
+def _is_button_panel(device) -> bool:
+    """Return whether an API object represents a wireless button panel.
+
+    A combined Schneider dimmer/button panel inherits the physical device's
+    DimmableLight product type, so product_type cannot identify it reliably.
+    """
+    return hasattr(device, "number_of_gangs") and hasattr(device, "events")
+
+
 async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entities):
     """Initialize the entry."""
     data = hass.data[DOMAIN][config_entry.entry_id][DATA]
@@ -63,6 +84,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
     # Numeric hub Wi-Fi RSSI (diagnostic, disabled by default)
     wiser_sensors.append(WiserDeviceReceptionSensor(data, 0, "wifi_signal_strength"))
     reception_device_ids = set()
+    battery_sensor_device_ids = set()
     if data.wiserhub.devices:
         for device in data.wiserhub.devices.all:
             # Handle multi-contact devices
@@ -81,9 +103,18 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                         )
                         for reception_type in ("signal_strength", "link_quality")
                     )
-                if hasattr(dev, "battery"):
+                # Button panels that report no battery data get no battery
+                # sensor. Only one battery sensor per physical device id.
+                if (
+                    hasattr(dev, "battery")
+                    and dev.id not in battery_sensor_device_ids
+                    and (not _is_button_panel(dev) or _battery_data_is_reported(dev))
+                ):
+                    battery_sensor_device_ids.add(dev.id)
                     wiser_sensors.append(
-                        WiserBatterySensor(data, dev.id, sensor_type="Battery")
+                        WiserBatterySensor(
+                            data, dev.id, sensor_type="Battery", device=dev
+                        )
                     )
 
                 # Add threshold temp sensors
@@ -391,34 +422,55 @@ class WiserSensor(CoordinatorEntity, SensorEntity):
 class WiserBatterySensor(WiserSensor):
     """Definition of a battery sensor for wiser iTRVs and RoomStats."""
 
-    def __init__(self, data, device_id=0, sensor_type="") -> None:
+    def __init__(self, data, device_id=0, sensor_type="", device=None) -> None:
         """Initialise the battery sensor."""
         super().__init__(data, device_id, sensor_type)
-        self._device = self._data.wiserhub.devices.get_by_id(self._device_id)
+        self._device_product_type = getattr(device, "product_type", None)
+        self._device = device if device is not None else self._get_battery_device()
         self._state = self._get_battery_state()
+
+    def _get_battery_device(self):
+        """Return the battery-capable API object for this physical device.
+
+        Some combined dimmer/button panels share one device id between a Light
+        and a ButtonPanel object. A plain id lookup can return the Light, which
+        has no battery property.
+        """
+        for device in self._data.wiserhub.devices.all:
+            if device.id != self._device_id or not hasattr(device, "battery"):
+                continue
+            if (
+                self._device_product_type is None
+                or getattr(device, "product_type", None) == self._device_product_type
+            ):
+                return device
+        return None
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Fetch new state data for the sensor."""
         super()._handle_coordinator_update()
-        self._device = self._data.wiserhub.devices.get_by_id(self._device_id)
+        self._device = self._get_battery_device()
         self._state = self._get_battery_state()
         self.async_write_ha_state()
 
     def _get_battery_state(self) -> int | str:
         # TODO: Move this into api
-        if self._device.battery.percent:
-            return self._device.battery.percent
-        if self._device.battery.voltage is None:
+        battery = getattr(self._device, "battery", None)
+        if battery is None:
+            return 0
+        if battery.percent is not None:
+            return battery.percent
+        if battery.voltage is None:
             # This device does not provide battery voltage.  Calc % from level text
             levels = {"normal": 100, "twothirds": 66, "onethird": 33, "low": 10}
-            return levels.get(self._device.battery.level.lower(), 0)
+            return levels.get(str(battery.level or TEXT_UNKNOWN).lower(), 0)
         return 0
 
     @property
     def available(self) -> bool:
         """Return True if entity is available."""
-        return self._device.battery.level != TEXT_UNKNOWN
+        return _battery_data_is_reported(self._device)
 
     @property
     def device_class(self):
@@ -437,9 +489,12 @@ class WiserBatterySensor(WiserSensor):
     @property
     def extra_state_attributes(self):
         """Return the state attributes of the battery."""
+        battery = getattr(self._device, "battery", None)
+        if battery is None:
+            return {}
         attrs = {}
-        attrs["battery_voltage"] = self._device.battery.voltage
-        attrs[ATTR_BATTERY_LEVEL] = self._device.battery.level
+        attrs["battery_voltage"] = battery.voltage
+        attrs[ATTR_BATTERY_LEVEL] = battery.level
         return attrs
 
     @property
@@ -459,8 +514,8 @@ class WiserBatterySensor(WiserSensor):
             "name": get_device_name(self._data, self._device_id),
             "identifiers": {(DOMAIN, get_identifier(self._data, self._device_id))},
             "manufacturer": MANUFACTURER,
-            "model": self._device.product_type,
-            "sw_version": self._device.firmware_version,
+            "model": self._device_product_type,
+            "sw_version": getattr(self._device, "firmware_version", None),
             "via_device": (DOMAIN, self._data.wiserhub.system.name),
         }
 
