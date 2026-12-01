@@ -231,6 +231,13 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
     if data.enable_hw_climate and not data.hw_climate_experimental_mode:
         wiser_switches.append(WiserHWClimateManualHeatSwitch(data, 0, "Manual Heat"))
 
+    # EV chargers (Gen 2 hub publishes these as EVSE equipment)
+    evse_collection = getattr(data.wiserhub.devices, "evse", None)
+    if evse_collection and evse_collection.count > 0:
+        _LOGGER.debug("Setting up EV charger switches")
+        for evse in evse_collection.all:
+            wiser_switches.append(WiserEVSESwitch(data, evse.id))
+
     async_add_entities(wiser_switches)
 
     return True
@@ -290,6 +297,64 @@ class WiserSwitch(CoordinatorEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs):
         """Turn the device off."""
         raise NotImplementedError
+
+
+class WiserEVSESwitch(WiserSwitch):
+    """Switch that allows or force-disables EV charging."""
+
+    def __init__(self, data, device_id) -> None:
+        """Initialise the EV charger switch."""
+        self._device_id = device_id
+        super().__init__(data, "EV Charger", "", "evse", "mdi:ev-station")
+        self._device = self._data.wiserhub.devices.evse.get_by_id(self._device_id)
+        self._is_on = self._device.is_on
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Refresh state from the latest equipment record."""
+        super()._handle_coordinator_update()
+        self._device = self._data.wiserhub.devices.evse.get_by_id(self._device_id)
+        self._is_on = self._device.is_on
+        self.async_write_ha_state()
+
+    @property
+    def name(self):
+        """Return the name, per charger."""
+        return f"{get_device_name(self._data, self._device_id)} EV Charger"
+
+    @property
+    def unique_id(self):
+        """Return a unique ID tied to the charger's device id."""
+        return get_unique_id(self._data, "switch", "ev-charger", self._device_id)
+
+    @property
+    def device_info(self):
+        """Return device registry information for the charger."""
+        return {
+            "name": get_device_name(self._data, self._device_id),
+            "identifiers": {(DOMAIN, get_identifier(self._data, self._device_id))},
+            "manufacturer": MANUFACTURER,
+            "model": self._device.product_type,
+            "sw_version": self._device.firmware_version,
+            "via_device": (DOMAIN, self._data.wiserhub.system.name),
+        }
+
+    @property
+    def extra_state_attributes(self):
+        """Return the hub's current EV charger control state."""
+        return {"control_state": self._device.control_state}
+
+    @hub_error_handler
+    async def async_turn_on(self, **kwargs):
+        """Return charging control to the Wiser system."""
+        await self._device.turn_on()
+        await self.async_force_update()
+
+    @hub_error_handler
+    async def async_turn_off(self, **kwargs):
+        """Force charging consumption off."""
+        await self._device.turn_off()
+        await self.async_force_update()
 
 
 class WiserSystemSwitch(WiserSwitch):

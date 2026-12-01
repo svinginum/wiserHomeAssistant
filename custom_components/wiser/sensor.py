@@ -234,6 +234,21 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                 )
 
 
+    # EV chargers (Gen 2 hub publishes these as EVSE equipment records)
+    evse_collection = getattr(data.wiserhub.devices, "evse", None)
+    if evse_collection and evse_collection.count > 0:
+        _LOGGER.debug("Setting up EV charger sensors")
+        for evse in evse_collection.all:
+            wiser_sensors.append(WiserEquipmentSensor(data, evse.id))
+            wiser_sensors.extend(
+                [
+                    WiserLTSPowerSensor(data, evse.id, sensor_type="Power", name="Equipment Power"),
+                    WiserLTSPowerSensor(data, evse.id, sensor_type="Energy", name="Equipment Total Energy"),
+                    WiserCurrentVoltageSensor(data, evse.id, sensor_type="Voltage"),
+                    WiserCurrentVoltageSensor(data, evse.id, sensor_type="Current"),
+                ]
+            )
+
     # Add power sensors for PTE (v2Hub)
     if data.wiserhub.devices.power_tags:
         for power_tag in data.wiserhub.devices.power_tags.all:
@@ -2177,10 +2192,10 @@ class WiserEquipmentSensor(WiserSensor):
 
         # PowerTagE attributes
         if self._device.equipment.device_type in ["PTE","PowerTagE",]:
-            attrs["grid_limit"] = self._device.grid_limit
-            attrs["grid_limit_Uom"] = self._device.grid_limit_uom
-            attrs["energy_export"] = self._device.energy_export
-            attrs["self_consumption"] = self._device.self_consumption
+            attrs["grid_limit"] = getattr(self._device, "grid_limit", None)
+            attrs["grid_limit_Uom"] = getattr(self._device, "grid_limit_uom", None)
+            attrs["energy_export"] = getattr(self._device, "energy_export", None)
+            attrs["self_consumption"] = getattr(self._device, "self_consumption", None)
         
             attrs["rms_current"] = self._device.equipment.power.rms_current    
             attrs["rms_voltage"] = self._device.equipment.power.rms_voltage    
