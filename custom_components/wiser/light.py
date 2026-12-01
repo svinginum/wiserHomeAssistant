@@ -259,6 +259,10 @@ class WiserLight(CoordinatorEntity, LightEntity, WiserScheduleEntity):
         if self._device.is_output_mode_supported:
             attrs["is_output_mode_supported"] = self._device.is_output_mode_supported
             attrs["output_mode"] = self._device.output_mode
+        # Brightness detail for all lights (on/off lights report 0)
+        attrs["target_percentage"] = self._device.target_percentage
+        attrs["manual_level"] = self._device.manual_level
+        attrs["scheduled_percentage"] = self._device.scheduled_percentage
         # end added by LGO
 
         # Schedule
@@ -373,8 +377,6 @@ class WiserDimmableLight(WiserLight):
         # Status
         attrs["current_percentage"] = self._device.current_percentage
         attrs["current_level"] = self._device.current_level
-        attrs["target_percentage"] = self._device.target_percentage
-        attrs["manual_level"] = self._device.manual_level
         attrs["override_level"] = self._device.override_level
 
         # Schedule

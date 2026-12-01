@@ -2,14 +2,22 @@ import asyncio
 import logging
 
 from .const import DATA, DOMAIN, MANUFACTURER
-from .helpers import get_device_name, get_identifier, get_unique_id, hub_error_handler
+from .helpers import (
+    flatten_device_list,
+    get_device_name,
+    get_identifier,
+    get_single_device,
+    get_unique_id,
+    hub_error_handler,
+)
 
 from aioWiserHeatAPI.wiserhub import TEMP_MINIMUM, TEMP_MAXIMUM
 
 from awesomeversion import AwesomeVersion
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.const import __version__ as HA_VERSION
+from homeassistant.const import PERCENTAGE, __version__ as HA_VERSION
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 HA_VERSION_OBJ = AwesomeVersion(HA_VERSION)
@@ -52,7 +60,100 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                 ),
             ],
         )
+    # Power-on brightness for dimmable lights that support it
+    if data.wiserhub.devices.lights.count > 0:
+        for light in flatten_device_list(data.wiserhub.devices.lights.all):
+            if light.is_dimmable and light.is_power_on_behaviour_supported:
+                wiser_numbers.append(WiserPowerOnLevelNumber(data, light.id, device=light))
+
     async_add_entities(wiser_numbers)
+
+
+class WiserPowerOnLevelNumber(CoordinatorEntity, NumberEntity):
+    """Power-on brightness (%) for one dimmer channel."""
+
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_mode = NumberMode.AUTO
+
+    def __init__(self, data, light_id, device=None) -> None:
+        """Initialise the power-on level number."""
+        super().__init__(data)
+        self._data = data
+        self._device_id = light_id
+        if device is not None:
+            self._device = device
+        else:
+            self._device = get_single_device(self._data.wiserhub.devices.lights.get_by_id(self._device_id))
+        self._endpoint = getattr(self._device, "endpoint", None) if self._device else None
+        self._value = self._device.power_on_level if self._device else None
+        _LOGGER.debug(f"{self.name} initialise")
+
+    async def async_force_update(self, delay: int = 0):
+        _LOGGER.debug(f"Hub update initiated by {self.name}")
+        if delay:
+            await asyncio.sleep(delay)
+        await self._data.async_refresh()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        device_result = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
+        if isinstance(device_result, list) and self._endpoint:
+            for dev in device_result:
+                if getattr(dev, "endpoint", None) == self._endpoint:
+                    self._device = dev
+                    break
+        else:
+            self._device = get_single_device(device_result)
+        if self._device:
+            self._value = self._device.power_on_level
+        self.async_write_ha_state()
+
+    @property
+    def name(self):
+        """Return the name of the number."""
+        return f"{get_device_name(self._data, self._device_id)} Power On Brightness"
+
+    @property
+    def unique_id(self):
+        """Return unique ID of device."""
+        endpoint = getattr(self._device, "endpoint", None) if self._device else None
+        return get_unique_id(
+            self._data,
+            self._device.product_type,
+            "power-on-level",
+            self._device_id,
+            endpoint=endpoint,
+        )
+
+    @property
+    def device_info(self):
+        """Attach the number to the light's own device."""
+        return {
+            "name": get_device_name(self._data, self._device_id),
+            "identifiers": {(DOMAIN, get_identifier(self._data, self._device_id))},
+            "via_device": (DOMAIN, self._data.wiserhub.system.name),
+        }
+
+    @property
+    def native_value(self):
+        """Return the current power-on level."""
+        return self._value
+
+    @hub_error_handler
+    async def async_set_native_value(self, value: float) -> None:
+        """Set the power-on level, sent to the hub as a whole percentage."""
+        if not 0 <= value <= 100 or int(value) != value:
+            raise HomeAssistantError("Power-on level must be a whole number from 0 to 100.")
+        level = int(value)
+        _LOGGER.debug(f"Setting {self.name} to {level}%")
+        result = await self._device.set_power_on_level(level)
+        if result is False:
+            raise HomeAssistantError(f"The Wiser hub did not confirm the power-on level for {self.name}.")
+        await self.async_force_update()
 
 
 class WiserAwayModeTempNumber(CoordinatorEntity, NumberEntity):

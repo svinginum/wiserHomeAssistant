@@ -32,6 +32,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
         _LOGGER.debug("Setting up Smartplug mode select")
         for plug in data.wiserhub.devices.smartplugs.all:
             wiser_selects.extend([WiserSmartPlugModeSelect(data, plug.id)])
+            if plug.is_led_indicator_supported:
+                wiser_selects.extend([WiserSmartPlugLedIndicatorSelect(data, plug.id, device=plug)])
 
     if data.wiserhub.devices.lights.count > 0:
         _LOGGER.debug("Setting up Light mode select")
@@ -41,6 +43,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entitie
                 wiser_selects.extend([WiserLightModeSelect(data, light.id, device=light)])
                 if light.is_led_indicator_supported:
                     wiser_selects.extend([WiserLightLedIndicatorSelect(data, light.id, device=light)])
+                if light.is_output_mode_supported:
+                    wiser_selects.extend([WiserLightOutputModeSelect(data, light.id, device=light)])
 
                 if light.is_dimmable:
                     if light.is_power_on_behaviour_supported:
@@ -338,6 +342,121 @@ class WiserLightPowerOnBehaviourSelect(WiserSelectEntity):
         _LOGGER.debug(f"Setting {self.name} to {option}")
         if option in self._options:
             await self._device.set_power_on_behaviour(option)
+            await self.async_force_update()
+        else:
+            _LOGGER.error(
+                f"{option} is not a valid {self.name}.  Please choose from {self._options}"
+            )
+
+
+class WiserSmartPlugLedIndicatorSelect(WiserSelectEntity):
+    """LED indicator mode for a smart plug (only where the hub supports it)."""
+
+    def __init__(self, data, smartplug_id, device=None) -> None:
+        """Initialise the LED indicator select."""
+        self._device_id = smartplug_id
+        super().__init__(data)
+        if device is not None:
+            self._device = device
+        else:
+            self._device = self._data.wiserhub.devices.smartplugs.get_by_id(self._device_id)
+        self._options = self._device.available_led_indicator
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Fetch new state data for the select."""
+        super()._handle_coordinator_update()
+        self._device = self._data.wiserhub.devices.smartplugs.get_by_id(self._device_id)
+        self._options = self._device.available_led_indicator
+        self.async_write_ha_state()
+
+    @property
+    def unique_id(self):
+        """Return unique ID of device."""
+        return get_unique_id(
+            self._data,
+            self._device.product_type,
+            "led-indicator",
+            self._device_id,
+        )
+
+    @property
+    def name(self):
+        """Return name of the select."""
+        return f"{get_device_name(self._data, self._device_id)} Led Indicator"
+
+    @property
+    def current_option(self) -> str:
+        return self._device.led_indicator
+
+    @hub_error_handler
+    async def async_select_option(self, option: str) -> None:
+        _LOGGER.debug(f"Setting {self.name} to {option}")
+        if option in self._options:
+            await self._device.set_led_indicator(option)
+            await self.async_force_update()
+        else:
+            _LOGGER.error(
+                f"{option} is not a valid {self.name}.  Please choose from {self._options}"
+            )
+
+
+class WiserLightOutputModeSelect(WiserSelectEntity):
+    """Output mode for dimmable and on/off lights that support it."""
+
+    def __init__(self, data, light_id, device=None) -> None:
+        """Initialise the output mode select."""
+        self._device_id = light_id
+        super().__init__(data)
+        if device is not None:
+            self._device = device
+        else:
+            self._device = get_single_device(self._data.wiserhub.devices.lights.get_by_id(self._device_id))
+        self._endpoint = getattr(self._device, 'endpoint', None) if self._device else None
+        self._options = self._device.available_output_mode
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Fetch new state data for the select."""
+        super()._handle_coordinator_update()
+        device_result = self._data.wiserhub.devices.lights.get_by_id(self._device_id)
+        if isinstance(device_result, list) and self._endpoint:
+            for dev in device_result:
+                if getattr(dev, 'endpoint', None) == self._endpoint:
+                    self._device = dev
+                    break
+        else:
+            self._device = get_single_device(device_result)
+        if self._device:
+            self._options = self._device.available_output_mode
+        self.async_write_ha_state()
+
+    @property
+    def unique_id(self):
+        """Return unique ID of device."""
+        endpoint = getattr(self._device, 'endpoint', None) if self._device else None
+        return get_unique_id(
+            self._data,
+            self._device.product_type,
+            "output-mode",
+            self._device_id,
+            endpoint=endpoint,
+        )
+
+    @property
+    def name(self):
+        """Return name of the select."""
+        return f"{get_device_name(self._data, self._device_id)} Output Mode"
+
+    @property
+    def current_option(self) -> str:
+        return self._device.output_mode
+
+    @hub_error_handler
+    async def async_select_option(self, option: str) -> None:
+        _LOGGER.debug(f"Setting {self.name} to {option}")
+        if option in self._options:
+            await self._device.set_output_mode(option)
             await self.async_force_update()
         else:
             _LOGGER.error(
